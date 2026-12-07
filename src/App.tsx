@@ -11,7 +11,12 @@ import {
 } from '@ionic/react';
 import { IonReactRouter } from '@ionic/react-router';
 import { Route, Navigate, useNavigate } from 'react-router-dom';
-import { chatbubbleEllipses, grid, personCircle, pulse } from 'ionicons/icons';
+import {
+  chatbubblesOutline,
+  megaphoneOutline,
+  personOutline,
+  radioOutline,
+} from 'ionicons/icons';
 import { AuthProvider, useAuth } from './state/AuthContext';
 import { SocketProvider } from './state/SocketContext';
 import { PushProvider } from './state/PushContext';
@@ -40,19 +45,19 @@ function Tabs() {
       </IonRouterOutlet>
       <IonTabBar slot="bottom" className="gist-tabbar">
         <IonTabButton tab="chats" href="/tabs/chats">
-          <IonIcon icon={chatbubbleEllipses} />
+          <IonIcon icon={chatbubblesOutline} />
           <IonLabel>Chats</IonLabel>
         </IonTabButton>
         <IonTabButton tab="status" href="/tabs/status">
-          <IonIcon icon={pulse} />
+          <IonIcon icon={radioOutline} />
           <IonLabel>Status</IonLabel>
         </IonTabButton>
         <IonTabButton tab="channels" href="/tabs/channels">
-          <IonIcon icon={grid} />
+          <IonIcon icon={megaphoneOutline} />
           <IonLabel>Channels</IonLabel>
         </IonTabButton>
         <IonTabButton tab="profile" href="/tabs/profile">
-          <IonIcon icon={personCircle} />
+          <IonIcon icon={personOutline} />
           <IonLabel>Profile</IonLabel>
         </IonTabButton>
       </IonTabBar>

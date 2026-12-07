@@ -14,7 +14,7 @@ export function NativeShell() {
         const { StatusBar, Style } = await import('@capacitor/status-bar');
         await StatusBar.setStyle({ style: Style.Light });
         if (Capacitor.getPlatform() === 'android') {
-          await StatusBar.setBackgroundColor({ color: '#6D28D9' });
+          await StatusBar.setBackgroundColor({ color: '#1B1236' });
           await StatusBar.setOverlaysWebView({ overlay: false });
         }
       } catch {
