@@ -1,0 +1,49 @@
+{
+  "name": "socialgist-app",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "SocialGist — native chat, groups, channels and status (Ionic + Capacitor)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "cap:sync": "cap sync",
+    "cap:add:android": "cap add android",
+    "cap:add:ios": "cap add ios",
+    "cap:open:android": "cap open android",
+    "cap:open:ios": "cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/app": "^8.0.0",
+    "@capacitor/core": "^8.0.0",
+    "@capacitor/haptics": "^8.0.0",
+    "@capacitor/ios": "^8.6.3",
+    "@capacitor/keyboard": "^8.0.0",
+    "@capacitor/push-notifications": "^8.0.0",
+    "@capacitor/splash-screen": "^8.0.0",
+    "@capacitor/status-bar": "^8.0.0",
+    "@ionic/react": "^9.0.15",
+    "@ionic/react-router": "^9.0.15",
+    "@tailwindcss/vite": "^4.3.5",
+    "firebase": "^11.10.0",
+    "ionicons": "^8.0.13",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-router": "^6.30.6",
+    "react-router-dom": "^6.30.6",
+    "socket.io-client": "^4.8.1",
+    "tailwindcss": "^4.3.5"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.0"
+  }
+}
