@@ -7,7 +7,6 @@ import {
   IonContent,
   IonFooter,
   IonHeader,
-  IonIcon,
   IonInfiniteScroll,
   IonInfiniteScrollContent,
   IonModal,
@@ -18,25 +17,30 @@ import {
 } from '@ionic/react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
-  attach,
-  send,
-} from 'ionicons/icons';
-import {
+  Camera,
   Check,
   CheckCheck,
   FileText,
+  Image as ImageIcon,
   Info,
+  Mic,
+  Music,
+  Paperclip,
   Search,
+  SendHorizontal,
+  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { api, ApiError, uploadMedia } from '../lib/api';
-import { clockTime, dayLabel, durationLabel, formatBytes } from '../lib/format';
+import { clockTime, dayLabel, durationLabel } from '../lib/format';
+import { readMessages, upsertMessage, writeMessages } from '../lib/localdb';
 import type { ChatSummary, MediaDescriptor, Message } from '../lib/types';
 import { useAuth } from '../state/AuthContext';
 import { useSocket } from '../state/SocketContext';
 import { useToast } from '../components/Toast';
 import { Avatar } from '../components/Avatar';
+import { MessageMedia } from '../components/MessageMedia';
 
 const PAGE_SIZE = 40;
 
@@ -58,6 +62,22 @@ function mediaKind(file: File): 'photo' | 'video' | 'audio' | 'file' {
   return 'file';
 }
 
+function audioExtension(type: string): string {
+  if (type.includes('mp4')) return 'm4a';
+  if (type.includes('ogg')) return 'ogg';
+  if (type.includes('aac')) return 'aac';
+  return 'webm';
+}
+
+function mergeMessages(first: Message[], second: Message[]): Message[] {
+  const byId = new Map<string, Message>();
+  for (const message of first) byId.set(message.id, message);
+  for (const message of second) byId.set(message.id, message);
+  return [...byId.values()].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  );
+}
+
 export function ChatPage() {
   const { id = '' } = useParams<{ id: string }>();
   const { user } = useAuth();
@@ -66,7 +86,17 @@ export function ChatPage() {
   const navigate = useNavigate();
 
   const contentRef = useRef<HTMLIonContentElement | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
+  const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const mediaRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+  const docRef = useRef<HTMLInputElement | null>(null);
+  const audioRef = useRef<HTMLInputElement | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recordStartRef = useRef(0);
+  const recordTimerRef = useRef<number | null>(null);
+  const cancelledRef = useRef(false);
   const typingTimer = useRef<number | null>(null);
 
   const [chat, setChat] = useState<ChatSummary | null>(null);
@@ -84,6 +114,9 @@ export function ChatPage() {
   const [forwardTargets, setForwardTargets] = useState<ChatSummary[]>([]);
   const [editTarget, setEditTarget] = useState<Message | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
 
   const scrollToBottom = useCallback((animated = true) => {
     window.setTimeout(() => {
@@ -93,6 +126,15 @@ export function ChatPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
+
+    // Paint the saved conversation immediately (works with no connection).
+    const cached = user?.id ? await readMessages(user.id, id) : [];
+    if (cached.length) {
+      setMessages(cached);
+      setLoading(false);
+      scrollToBottom(false);
+    }
+
     try {
       const [details, page] = await Promise.all([
         api.get<ChatSummary>(`/chats/${id}`),
@@ -101,24 +143,51 @@ export function ChatPage() {
         ),
       ]);
       setChat(details);
-      setMessages(page.messages);
+      setMessages((current) => mergeMessages(current, page.messages));
       setNextCursor(page.nextCursor);
+      if (user?.id) void writeMessages(user.id, id, page.messages);
       const last = page.messages[page.messages.length - 1];
       if (last) {
         void api.post(`/chats/${id}/read`, { messageId: last.id }).catch(() => undefined);
       }
       scrollToBottom(false);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : 'Could not open this chat.', 'error');
-      navigate('/tabs/chats', { replace: true });
+      if (cached.length) {
+        // Offline: keep showing the saved messages instead of kicking the
+        // user back to the chat list.
+        toast('You are offline — showing saved messages.', 'error');
+      } else {
+        toast(err instanceof ApiError ? err.message : 'Could not open this chat.', 'error');
+        navigate('/tabs/chats', { replace: true });
+      }
     } finally {
       setLoading(false);
     }
-  }, [id, navigate, scrollToBottom, toast]);
+  }, [id, navigate, scrollToBottom, toast, user?.id]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Grow the composer like WhatsApp's field, up to a comfortable limit.
+  useEffect(() => {
+    const field = textRef.current;
+    if (!field) return;
+    field.style.height = 'auto';
+    field.style.height = `${Math.min(field.scrollHeight, 120)}px`;
+  }, [text]);
+
+  useEffect(
+    () => () => {
+      if (typingTimer.current) window.clearTimeout(typingTimer.current);
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      cancelledRef.current = true;
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!socket) return;
@@ -131,6 +200,7 @@ export function ChatPage() {
           ? current
           : [...current, payload.message],
       );
+      if (user?.id) void upsertMessage(user.id, payload.message);
       if (payload.message.senderId !== user?.id) {
         void api.post(`/chats/${id}/read`, { messageId: payload.message.id }).catch(() => undefined);
       }
@@ -141,14 +211,18 @@ export function ChatPage() {
       setMessages((current) =>
         current.map((message) => (message.id === payload.message.id ? payload.message : message)),
       );
+      if (user?.id) void upsertMessage(user.id, payload.message);
     };
 
     const onDeleted = (payload: { messageId: string; chatId: string }) => {
       if (payload.chatId !== id) return;
       setMessages((current) =>
-        current.map((message) =>
-          message.id === payload.messageId ? { ...message, deleted: true, text: null } : message,
-        ),
+        current.map((message) => {
+          if (message.id !== payload.messageId) return message;
+          const next = { ...message, deleted: true, text: null as string | null };
+          if (user?.id) void upsertMessage(user.id, next);
+          return next;
+        }),
       );
     };
 
@@ -202,6 +276,7 @@ export function ChatPage() {
     setMessages((current) =>
       current.some((item) => item.id === message.id) ? current : [...current, message],
     );
+    if (user?.id) void upsertMessage(user.id, message);
     scrollToBottom();
   };
 
@@ -235,7 +310,7 @@ export function ChatPage() {
     }
   };
 
-  const sendFile = async (file: File) => {
+  const sendFile = async (file: File, extra?: { duration?: number }) => {
     const kind = mediaKind(file);
     const optimistic = URL.createObjectURL(file);
     setUploading(true);
@@ -259,10 +334,11 @@ export function ChatPage() {
         mediaFormat: descriptor.mediaFormat,
         thumbnailUrl: descriptor.thumbnailUrl ?? descriptor.mediaUrl,
         fileSize: descriptor.fileSize ?? file.size,
-        duration: descriptor.duration,
+        duration: extra?.duration ?? descriptor.duration,
         width: descriptor.width,
         height: descriptor.height,
       };
+      if (kind === 'file') body.text = file.name;
       if (replyTo) body.replyToId = replyTo.id;
 
       const created = await api.post<Message>(`/chats/${id}/messages`, body);
@@ -281,6 +357,92 @@ export function ChatPage() {
     if (file) void sendFile(file);
   };
 
+  const stopMicrophone = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+  };
+
+  const stopRecording = (cancel = false) => {
+    cancelledRef.current = cancel;
+    const recorder = recorderRef.current;
+    if (!recorder || recorder.state === 'inactive') {
+      stopMicrophone();
+      setRecording(false);
+      setRecordSeconds(0);
+      return;
+    }
+    recorder.stop();
+  };
+
+  const startRecording = async () => {
+    if (recording || uploading) return;
+    setAttachOpen(false);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+
+      const candidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/aac',
+      ];
+      const mimeType =
+        typeof MediaRecorder !== 'undefined'
+          ? candidates.find((type) => MediaRecorder.isTypeSupported(type)) ?? ''
+          : '';
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      recorderRef.current = recorder;
+      chunksRef.current = [];
+      cancelledRef.current = false;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data);
+      };
+
+      recorder.onstop = () => {
+        const seconds = Math.max(1, Math.round((Date.now() - recordStartRef.current) / 1000));
+        const type = recorder.mimeType || mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type });
+        chunksRef.current = [];
+        recorderRef.current = null;
+        stopMicrophone();
+        setRecording(false);
+        setRecordSeconds(0);
+
+        if (cancelledRef.current) return;
+        if (blob.size < 800) {
+          toast('That recording was too short.', 'error');
+          return;
+        }
+
+        const file = new File([blob], `voice-note-${Date.now()}.${audioExtension(type)}`, {
+          type,
+        });
+        void sendFile(file, { duration: seconds });
+      };
+
+      recorder.start(250);
+      recordStartRef.current = Date.now();
+      setRecordSeconds(0);
+      setRecording(true);
+      recordTimerRef.current = window.setInterval(() => {
+        const seconds = Math.floor((Date.now() - recordStartRef.current) / 1000);
+        setRecordSeconds(seconds);
+        // WhatsApp-style cap so a forgotten recording never runs forever.
+        if (seconds >= 300) stopRecording(false);
+      }, 250);
+    } catch {
+      stopMicrophone();
+      toast('Allow microphone access to record a voice note.', 'error');
+    }
+  };
+
   const loadOlder = async (event: CustomEvent) => {
     const target = event.target as HTMLIonInfiniteScrollElement;
     if (!nextCursor) {
@@ -293,6 +455,7 @@ export function ChatPage() {
       );
       setMessages((current) => [...page.messages, ...current]);
       setNextCursor(page.nextCursor);
+      if (user?.id) void writeMessages(user.id, id, page.messages);
     } catch {
       /* keep silent, user can retry */
     } finally {
@@ -390,68 +553,6 @@ export function ChatPage() {
   };
 
   const isMineMessage = (message: Message) => message.senderId === user?.id;
-
-  const renderMedia = (message: Message) => {
-    if (!message.mediaUrl && !message.thumbnailUrl) return null;
-
-    if (message.type === 'photo') {
-      return (
-        <div className="bubble-media">
-          <img
-            src={message.thumbnailUrl ?? message.mediaUrl ?? ''}
-            alt="Photo"
-            loading="lazy"
-            onClick={() => {
-              const url = message.downloadUrl ?? message.mediaUrl;
-              if (url) window.open(url, '_blank', 'noopener');
-            }}
-          />
-        </div>
-      );
-    }
-
-    if (message.type === 'video') {
-      return (
-        <div className="bubble-media">
-          <video
-            controls
-            playsInline
-            preload="metadata"
-            poster={message.thumbnailUrl ?? undefined}
-            src={message.downloadUrl ?? message.mediaUrl ?? undefined}
-          />
-        </div>
-      );
-    }
-
-    if (message.type === 'audio') {
-      return (
-        <audio
-          controls
-          preload="metadata"
-          src={message.downloadUrl ?? message.mediaUrl ?? undefined}
-          style={{ width: 220, maxWidth: '100%', marginBottom: 4 }}
-        />
-      );
-    }
-
-    return (
-      <a
-        className="file-row"
-        href={message.downloadUrl ?? message.mediaUrl ?? '#'}
-        target="_blank"
-        rel="noreferrer"
-      >
-        <span className="file-icon">
-          <FileText size={18} />
-        </span>
-        <span>
-          <strong style={{ display: 'block', fontSize: 13 }}>Attachment</strong>
-          <span style={{ fontSize: 11, opacity: 0.75 }}>{formatBytes(message.fileSize)}</span>
-        </span>
-      </a>
-    );
-  };
 
   const actionButtons = useMemo(() => {
     const message = actionMessage;
@@ -624,7 +725,9 @@ export function ChatPage() {
                       <em>This message was deleted</em>
                     ) : (
                       <>
-                        {renderMedia(message)}
+                        {(message.mediaUrl || message.thumbnailUrl) && (
+                          <MessageMedia message={message} />
+                        )}
                         {message.text && (
                           <div style={{ whiteSpace: 'pre-wrap' }}>{message.text}</div>
                         )}
@@ -688,47 +791,135 @@ export function ChatPage() {
         {typingUser && <div className="typing-note">{typingUser} is typing…</div>}
 
         {canPost ? (
-          <div className="composer-bar">
-            <input
-              ref={fileRef}
-              type="file"
-              hidden
-              accept="image/*,video/*,audio/*,application/*"
-              onChange={onPickFile}
-            />
-            <button
-              type="button"
-              className="composer-attach"
-              onClick={() => fileRef.current?.click()}
-              aria-label="Attach media"
-              disabled={uploading}
-            >
-              {uploading ? <IonSpinner name="crescent" style={{ width: 18, height: 18 }} /> : <IonIcon icon={attach} />}
-            </button>
-            <div className="composer-input">
-              <textarea
-                rows={1}
-                value={text}
-                onChange={(event) => onTextChange(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault();
-                    void sendText();
-                  }
-                }}
-                placeholder={replyTo ? 'Reply…' : 'Message'}
-              />
+          recording ? (
+            <div className="composer-bar recording">
+              <button
+                type="button"
+                className="record-cancel"
+                onClick={() => stopRecording(true)}
+                aria-label="Cancel recording"
+              >
+                <Trash2 size={20} />
+              </button>
+              <div className="record-status">
+                <span className="record-dot" aria-hidden />
+                <span className="record-time">{recordClock(recordSeconds)}</span>
+                <span className="record-hint">Recording voice note…</span>
+              </div>
+              <button
+                type="button"
+                className="composer-send"
+                onClick={() => stopRecording(false)}
+                aria-label="Send voice note"
+              >
+                <SendHorizontal size={20} />
+              </button>
             </div>
-            <button
-              type="button"
-              className="composer-send"
-              onClick={() => void sendText()}
-              disabled={!text.trim() || sending}
-              aria-label="Send message"
-            >
-              {sending ? <IonSpinner name="crescent" style={{ width: 18, height: 18, color: '#fff' }} /> : <IonIcon icon={send} />}
-            </button>
-          </div>
+          ) : (
+            <>
+              <input
+                ref={mediaRef}
+                type="file"
+                hidden
+                accept="image/*,video/*"
+                onChange={onPickFile}
+              />
+              <input
+                ref={cameraRef}
+                type="file"
+                hidden
+                accept="image/*"
+                capture="environment"
+                onChange={onPickFile}
+              />
+              <input ref={docRef} type="file" hidden onChange={onPickFile} />
+              <input
+                ref={audioRef}
+                type="file"
+                hidden
+                accept="audio/*"
+                onChange={onPickFile}
+              />
+
+              <div className="composer-bar">
+                <button
+                  type="button"
+                  className="composer-attach"
+                  onClick={() => setAttachOpen(true)}
+                  aria-label="Attach a file"
+                  disabled={uploading || sending}
+                >
+                  {uploading ? (
+                    <IonSpinner name="crescent" style={{ width: 18, height: 18 }} />
+                  ) : (
+                    <Paperclip size={21} />
+                  )}
+                </button>
+
+                <div className="composer-input">
+                  <textarea
+                    ref={textRef}
+                    rows={1}
+                    value={text}
+                    onChange={(event) => onTextChange(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault();
+                        void sendText();
+                      }
+                    }}
+                    placeholder={replyTo ? 'Reply…' : 'Message'}
+                    enterKeyHint="send"
+                  />
+                  <button
+                    type="button"
+                    className="composer-inline-icon"
+                    onClick={() => cameraRef.current?.click()}
+                    aria-label="Take a photo"
+                    disabled={uploading}
+                  >
+                    <Camera size={19} />
+                  </button>
+                </div>
+
+                {text.trim() ? (
+                  <button
+                    type="button"
+                    className="composer-send"
+                    onClick={() => void sendText()}
+                    disabled={sending}
+                    aria-label="Send message"
+                  >
+                    {sending ? (
+                      <IonSpinner
+                        name="crescent"
+                        style={{ width: 18, height: 18, color: '#fff' }}
+                      />
+                    ) : (
+                      <SendHorizontal size={20} />
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="composer-send"
+                    onClick={() => void startRecording()}
+                    disabled={uploading}
+                    aria-label="Record a voice note"
+                  >
+                    {uploading ? (
+                      <IonSpinner
+                        name="crescent"
+                        style={{ width: 18, height: 18, color: '#fff' }}
+                      />
+                    ) : (
+                      <Mic size={21} />
+                    )}
+                  </button>
+                )}
+              </div>
+            </>
+          )
         ) : (
           <div
             style={{
@@ -744,6 +935,63 @@ export function ChatPage() {
           </div>
         )}
       </IonFooter>
+
+      {attachOpen && (
+        <div className="attach-scrim" onClick={() => setAttachOpen(false)}>
+          <div
+            className="attach-sheet"
+            role="dialog"
+            aria-label="Attach"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <span className="attach-grip" aria-hidden />
+            <div className="attach-grid">
+              <AttachOption
+                icon={<ImageIcon size={22} />}
+                label="Photos"
+                onClick={() => {
+                  setAttachOpen(false);
+                  mediaRef.current?.click();
+                }}
+              />
+              <AttachOption
+                icon={<Camera size={22} />}
+                label="Camera"
+                tone="pink"
+                onClick={() => {
+                  setAttachOpen(false);
+                  cameraRef.current?.click();
+                }}
+              />
+              <AttachOption
+                icon={<FileText size={22} />}
+                label="Document"
+                tone="blue"
+                onClick={() => {
+                  setAttachOpen(false);
+                  docRef.current?.click();
+                }}
+              />
+              <AttachOption
+                icon={<Music size={22} />}
+                label="Audio"
+                tone="amber"
+                onClick={() => {
+                  setAttachOpen(false);
+                  audioRef.current?.click();
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              className="attach-cancel"
+              onClick={() => setAttachOpen(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       <IonActionSheet
         isOpen={actionOpen}
@@ -887,3 +1135,26 @@ const headerIconStyle = {
   fontSize: 22,
   lineHeight: 1,
 } as const;
+
+function recordClock(seconds: number): string {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+}
+
+function AttachOption({
+  icon,
+  label,
+  onClick,
+  tone,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+  tone?: 'pink' | 'blue' | 'amber';
+}) {
+  return (
+    <button type="button" className="attach-option" onClick={onClick}>
+      <span className={`attach-icon ${tone ?? ''}`}>{icon}</span>
+      <span>{label}</span>
+    </button>
+  );
+}

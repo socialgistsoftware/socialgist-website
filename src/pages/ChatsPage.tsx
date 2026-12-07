@@ -19,6 +19,7 @@ import { useNavigate } from 'react-router-dom';
 import { add, notificationsOutline } from 'ionicons/icons';
 import { BellOff, Megaphone, MessageCircle, Search, Users2 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import { readChats, writeChats } from '../lib/localdb';
 import { timeAgo } from '../lib/format';
 import type { ChatSummary, Message } from '../lib/types';
 import { useAuth } from '../state/AuthContext';
@@ -75,15 +76,25 @@ export function ChatsPage() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
 
   const load = useCallback(async () => {
+    // Show the offline copy instantly, then reconcile with the server.
+    if (user?.id) {
+      const cached = await readChats(user.id);
+      if (cached?.length) {
+        setChats(cached);
+        setLoading(false);
+      }
+    }
+
     try {
       const data = await api.get<ChatSummary[]>('/chats');
       setChats(data);
+      if (user?.id) void writeChats(user.id, data);
     } catch (err) {
       if (err instanceof ApiError && err.status !== 401) toast(err.message, 'error');
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, user?.id]);
 
   const loadNotifications = useCallback(async () => {
     try {
@@ -132,6 +143,7 @@ export function ChatsPage() {
             new Date(b.lastMessageAt ?? b.createdAt).getTime() -
             new Date(a.lastMessageAt ?? a.createdAt).getTime(),
         );
+        if (user?.id) void writeChats(user.id, next);
         return next;
       });
     };

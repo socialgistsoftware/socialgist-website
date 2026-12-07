@@ -1,7 +1,12 @@
 import type { AuthResult, MediaDescriptor, Session, TokenPair, User } from './types';
 import { clearSession, getSession, setSession } from './session';
 
-export const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '/api/v1';
+// The deployed API. Keeping it as the fallback means web builds and the native
+// shell connect to the real backend even when VITE_API_URL is not injected.
+export const DEFAULT_API_URL = 'https://socialgist-monolith.onrender.com/api/v1';
+
+export const API_URL =
+  (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? DEFAULT_API_URL;
 
 export const SOCKET_URL =
   (import.meta.env.VITE_SOCKET_URL as string | undefined)?.replace(/\/$/, '') ||
@@ -27,33 +32,49 @@ export class ApiError extends Error {
 
 type Options = Omit<RequestInit, 'body'> & { body?: unknown; auth?: boolean };
 
-let refreshInFlight: Promise<boolean> | null = null;
+export type RefreshResult = 'ok' | 'expired' | 'offline' | 'none';
 
-async function refreshSession(): Promise<boolean> {
+let refreshInFlight: Promise<RefreshResult> | null = null;
+
+/**
+ * Rotates the refresh token. Crucially, a network failure never signs the user
+ * out — only an explicit rejection from the server does. That is what lets the
+ * app open offline with cached chats instead of bouncing to the login screen.
+ */
+export async function refreshSession(): Promise<RefreshResult> {
   const session = getSession();
-  if (!session) return false;
+  if (!session) return 'none';
 
   if (!refreshInFlight) {
-    refreshInFlight = (async () => {
+    refreshInFlight = (async (): Promise<RefreshResult> => {
       try {
         const response = await fetch(`${API_URL}/auth/refresh`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ refreshToken: session.refreshToken }),
         });
-        const payload = (await response.json()) as Envelope<{ user: User; tokens: TokenPair }>;
-        if (!response.ok || payload.error || !payload.data) {
+
+        // Server/network trouble: keep the session and retry later.
+        if (response.status >= 500 || response.status === 429) return 'offline';
+
+        const payload = (await response.json().catch(() => null)) as Envelope<{
+          user: User;
+          tokens: TokenPair;
+        }> | null;
+
+        if (!response.ok || payload?.error || !payload?.data) {
           clearSession();
-          return false;
+          return 'expired';
         }
+
         setSession({
           user: payload.data.user,
           accessToken: payload.data.tokens.accessToken,
           refreshToken: payload.data.tokens.refreshToken,
         });
-        return true;
+        return 'ok';
       } catch {
-        return false;
+        return 'offline';
       } finally {
         refreshInFlight = null;
       }
@@ -90,7 +111,7 @@ async function rawRequest<T>(path: string, options: Options = {}, retried = fals
 
   if (response.status === 401 && !retried && options.auth !== false && getSession()) {
     const refreshed = await refreshSession();
-    if (refreshed) return rawRequest<T>(path, options, true);
+    if (refreshed === 'ok') return rawRequest<T>(path, options, true);
   }
 
   const text = await response.text();
@@ -145,7 +166,7 @@ export async function loginRequest(identifier: string, password: string): Promis
 
 export async function signupRequest(input: {
   name: string;
-  username: string;
+  username?: string;
   email?: string;
   phone?: string;
   password: string;

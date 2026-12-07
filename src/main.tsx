@@ -16,22 +16,38 @@ import '@ionic/react/css/display.css';
 
 import './index.css';
 import App from './App';
+import { hydrateSession } from './lib/session';
+import { initLocalDb } from './lib/localdb';
 
 setupIonicReact({
   mode: 'md',
   animated: true,
 });
 
-createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+async function boot() {
+  document.body.classList.add('sg-booting');
 
-// Fade out the boot splash once React has painted.
-requestAnimationFrame(() => {
-  const splash = document.getElementById('boot-splash');
-  if (!splash) return;
-  splash.classList.add('hide');
-  window.setTimeout(() => splash.remove(), 500);
-});
+  // Restore the persisted session before the first paint so a signed-in user
+  // never sees the auth screen for a split second.
+  await hydrateSession();
+
+  createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  );
+
+  // Warm the offline database in the background (native SQLite / IndexedDB).
+  void initLocalDb();
+
+  requestAnimationFrame(() => {
+    const splash = document.getElementById('boot-splash');
+    if (splash) {
+      splash.classList.add('hide');
+      window.setTimeout(() => splash.remove(), 450);
+    }
+    window.setTimeout(() => document.body.classList.remove('sg-booting'), 500);
+  });
+}
+
+void boot();

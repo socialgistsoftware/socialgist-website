@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "657497163239",
+    "project_id": "notification-system-b7fef",
+    "storage_bucket": "notification-system-b7fef.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:657497163239:android:7b6dcc803cd47429652942",
+        "android_client_info": {
+          "package_name": "com.socialgist.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBjJxclsYEKRrOgsyr4knD-QjgZYlmwSS4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
